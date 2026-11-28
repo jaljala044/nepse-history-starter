@@ -139,11 +139,33 @@ def csv_rows(raw, path, parse):
     return results
 
 
-def read_input(path, args, grouped):
+def read_input(path, args, grouped, registry=None):
     raw = path.read_bytes()
     chart_match = re.fullmatch(r"(.+)_OHLCV", path.stem, re.IGNORECASE)
     chart_symbol = chart_match.group(1).upper() if chart_match else ""
     fallback = args.symbol or chart_symbol
+    digest = hashlib.sha256(raw).hexdigest()
+    cache_key = None
+    if registry is not None:
+        cache_key = registry.make_key(
+            path,
+            dataset_kind=f"{args.kind}:{path.name}:{fallback}",
+            schema_version="nepse-history-input-v1",
+            validator_version="nepse-history-importer-v1",
+        )
+        cached = registry.lookup(cache_key)
+        if cached is not None:
+            records = cached["report"].get("normalized_records", [])
+            for group, key, values in records:
+                if args.kind == "ohlcv":
+                    payload = tuple(Decimal(value) for value in values)
+                else:
+                    payload = (values[0], values[1], values[2],
+                               Decimal(values[3]), Decimal(values[4]), Decimal(values[5]))
+                prior = grouped[group].setdefault(key, payload)
+                if prior != payload:
+                    raise ValueError(f"{path}: cached rows conflict for {group} / {key}")
+            return {"file": path.name, "sha256": digest, "validation_cache_hit": True}
 
     def parse(row):
         day = input_date(row, path)
@@ -155,13 +177,18 @@ def read_input(path, args, grouped):
             raise ValueError(f"symbol {ticker} disagrees with expected symbol {fallback}")
         return ticker, day, ohlcv_record(row)
 
+    normalized = []
     for group, key, payload in csv_rows(raw, path, parse):
         prior = grouped[group].setdefault(key, payload)
         if prior != payload:
             raise ValueError(f"{path}: conflicting input rows for {group} / {key}")
-    return {"file": path.name, "sha256": hashlib.sha256(raw).hexdigest()}
-
-
+        normalized.append([
+            group, key,
+            [format(value, "f") if isinstance(value, Decimal) else value for value in payload],
+        ])
+    if registry is not None and cache_key is not None:
+        registry.record(cache_key, "passed", {"normalized_records": normalized})
+    return {"file": path.name, "sha256": digest, "validation_cache_hit": False}
 def read_counts(path):
     raw = path.read_bytes()
 
@@ -278,7 +305,16 @@ def run(args):
     if not paths or any(path.suffix.lower() != ".csv" for path in paths):
         raise ValueError("--input must be a CSV or a directory with CSVs at its top level")
     grouped = defaultdict(dict)
-    origins = [read_input(path, args, grouped) for path in paths]
+    registry = None
+    if args.validation_registry:
+        try:
+            from nepse_shared_validation import ValidationRegistry
+        except ImportError as error:
+            raise ValueError(
+                "Install nepse-shared-validation before using --validation-registry"
+            ) from error
+        registry = ValidationRegistry(args.validation_registry)
+    origins = [read_input(path, args, grouped, registry) for path in paths]
     counts, count_origin = read_counts(args.counts) if args.counts else ({}, None)
 
     root = CHARTS if args.kind == "ohlcv" else FLOORSHEETS
@@ -346,6 +382,10 @@ def main():
     parser.add_argument("--counts", type=Path, help="floorsheet control CSV with Date,TotalTrades")
     parser.add_argument("--merge-existing-ohlcv", action="store_true", help="confirm matching unadjusted price basis")
     parser.add_argument("--write", action="store_true", help="write to the clone after validating the entire batch")
+    parser.add_argument(
+        "--validation-registry", type=Path,
+        help="optional shared SQLite validation registry path; identical validated inputs can reuse normalized rows",
+    )
     try:
         run(parser.parse_args())
     except (OSError, ValueError, csv.Error, ArithmeticError) as error:
