@@ -42,3 +42,36 @@ In GitHub Desktop, open **Changes** and review the generated CSV and source reco
 ## Supplemental scanner inputs
 
 The verified broker summaries, price-gap fills, sector inputs, and corporate-action audit are documented in [scanner_inputs](scanner_inputs/README.md).
+
+
+## Optional shared validation reuse
+
+The importer can reuse deterministic parsing results for byte-identical files when it is
+connected to the same durable SQLite registry used by other project repositories. This
+avoids parsing the same unchanged input again; changed file bytes, schema versions or
+validator versions force a new validation.
+
+Install the shared package from the reviewed NEPSE SMC Data release/branch:
+
+```bash
+python -m pip install "git+https://github.com/jaljala044/nepse-smc-data.git@project/shared-validation-foundation"
+```
+
+Then add the optional registry argument to an existing preview/import command:
+
+```bash
+python nepse_history_import.py --repo /path/to/history-checkout \
+  --input /path/to/input/NABIL_OHLCV.csv --kind ohlcv \
+  --source "authorized source export" \
+  --validation-registry /shared/nepse/validation/registry.sqlite3
+```
+
+The database path must resolve to the same durable shared storage for processes expected
+to share results. Separate GitHub-hosted runners do not share local files automatically.
+Without this option, the importer's existing validation behavior is unchanged.
+
+A cache hit reuses normalized parsing results only. It does not approve source authorization,
+source lineage, historical coverage, trading-session completeness, cross-source reconciliation,
+or canonical promotion. Keep all existing evidence gates and inspect the generated import
+manifest as usual. The registry should be backed up and access-controlled; do not commit a
+live database or provider credentials to Git.
