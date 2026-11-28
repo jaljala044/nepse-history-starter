@@ -54,7 +54,7 @@ validator versions force a new validation.
 Install the shared package from the reviewed NEPSE SMC Data release/branch:
 
 ```bash
-python -m pip install "git+https://github.com/jaljala044/nepse-smc-data.git@project/shared-validation-foundation"
+python -m pip install "git+https://github.com/jaljala044/nepse-smc-data.git@122acaae8665fd396d206ea40b66861b9cbd4d6b"
 ```
 
 Then add the optional registry argument to an existing preview/import command:
